@@ -44,11 +44,14 @@ const over=document.getElementById('over');
 const meterEl=document.getElementById('meterfill');
 let W,H,DPR;
 function resize(){DPR=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;
-  c.width=W*DPR;c.height=H*DPR;x.setTransform(DPR,0,0,DPR,0,0);}
+  c.width=W*DPR;c.height=H*DPR;x.setTransform(DPR,0,0,DPR,0,0);
+  R=Math.min(W,H)*0.026;                  // size-dependent values follow the canvas
+  if(ship){ship.r=R;ship.x=Math.min(Math.max(ship.r,ship.x),W-ship.r);
+           ship.y=Math.min(Math.max(ship.r,ship.y),H-ship.r);}}
 addEventListener('resize',resize);resize();
 
-const R=Math.min(W,H)*0.026;            // ship radius
-let ship,orbs,shards,score,best,t,dead,started,slow,energy;
+let R=Math.min(W,H)*0.026;              // ship radius, recomputed on resize
+let ship,orbs,shards,score,best,t,dead,started,slow,energy,grace;
 best=+(localStorage.getItem('drift_best')||0);bestEl.textContent='BEST '+best;
 
 function reset(){
@@ -116,7 +119,7 @@ function update(dt){
   ship.y=Math.max(ship.r,Math.min(H-ship.r,ship.y));
 
   if(grace>0)grace-=dt;
-  accO+=dt*(1.05+score*0.012);accS+=dt*(0.85+score*0.02);
+  accO+=dt*k*(1.05+score*0.012);accS+=dt*k*(0.85+score*0.02);
   if(accO>1){accO=0;spawnOrb();}
   if(accS>1&&grace<=0){accS=0;spawnShard();}
 
@@ -142,7 +145,7 @@ function die(){
   over.classList.remove('hide');
   over.addEventListener('pointerdown',restart,{once:true});
 }
-function restart(){over.classList.add('hide');reset();document.getElementById('meter').style.opacity=1;}
+function restart(){over.classList.add('hide');reset();meterEl.style.width='100%';meterEl.classList.remove('low');document.getElementById('meter').style.opacity=1;}
 
 function draw(){
   // trail background
