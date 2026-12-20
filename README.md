@@ -40,3 +40,19 @@ A few details worth knowing if you're reading the code:
 ## License
 
 MIT.
+
+## Drift 3D
+
+`drift3d/` holds a second version of the same game in real 3D, built on Three.js.
+Same rules — drag to steer, gold to collect, red to dodge, hold to slow time —
+but the corridor is a tunnel of rings that recedes into fog, and the camera
+trails the ship instead of staring down a fixed axis.
+
+The camera is the interesting part. It sits off-axis and behind the ship, so the
+rings read as ellipses rather than a flat bullseye, and it eases toward the ship
+rather than snapping to it — the lag is what produces the parallax. The aim, by
+contrast, is exact: it points at the ship's own position, every frame. Easing the
+aim as well was the bug that kept pushing the ship off-centre while you dragged.
+
+`three.module.js` is vendored next to it, so there is still no build step and no
+network dependency. Serve the folder the same way and open `drift3d/index.html`.

@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#050b0e">
+<title>Drift 3D</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#050b0e;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:none}
+  canvas{display:block;width:100%;height:100%}
+  #hud{position:fixed;top:0;left:0;right:0;padding:14px 16px;display:flex;
+    justify-content:space-between;color:#8fd9cf;font-size:14px;letter-spacing:.14em;pointer-events:none;
+    text-shadow:0 0 12px rgba(127,227,212,.5)}
+  #meter{position:fixed;left:16px;right:16px;bottom:18px;height:3px;
+    background:rgba(127,227,212,.13);border-radius:2px;pointer-events:none;transition:opacity .3s}
+  #meterfill{display:block;height:100%;width:100%;border-radius:2px;
+    background:#7fe3d4;box-shadow:0 0 10px rgba(127,227,212,.7);transition:background .2s}
+  #meterfill.low{background:#e05a5a;box-shadow:0 0 10px rgba(224,90,90,.7)}
+  #over{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:10px;color:#d9f5f0;text-align:center;padding:24px;
+    background:radial-gradient(ellipse at center,rgba(5,11,14,.55),rgba(5,11,14,.92));
+    backdrop-filter:blur(2px)}
+  #over.hide{display:none}
+  h1{margin:0;font-size:34px;letter-spacing:.3em;font-weight:600;color:#7fe3d4;
+    text-shadow:0 0 24px rgba(127,227,212,.6)}
+  p{margin:0;font-size:13px;line-height:1.7;color:#9fc7c1;letter-spacing:.06em}
+  b{color:#e8c07d;font-weight:600}
+  #tap{margin-top:14px;font-size:12px;letter-spacing:.22em;color:#7fe3d4;animation:p 1.6s infinite}
+  @keyframes p{0%,100%{opacity:.35}50%{opacity:1}}
+</style>
+</head>
+<body>
+<div id="hud"><span id="score">0</span><span id="best">BEST 0</span></div>
+<div id="meter" style="opacity:0"><i id="meterfill"></i></div>
+<div id="over">
+  <h1>DRIFT 3D</h1>
+  <p>drag to steer · collect <b>gold</b> · dodge <b>red</b><br>hold to slow time — it drains, and refills</p>
+  <div id="tap">TAP TO START</div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "./three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const scoreEl = document.getElementById('score');
+const bestEl  = document.getElementById('best');
+const over    = document.getElementById('over');
+const meterEl = document.getElementById('meterfill');
+const meterBox= document.getElementById('meter');
+
+let best = +(localStorage.getItem('drift3d_best') || 0);
+bestEl.textContent = 'BEST ' + best;
+
+// ---------- scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias:true, powerPreference:'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x050b0e);
+scene.fog = new THREE.Fog(0x050b0e, 26, 78);
+
+const camera = new THREE.PerspectiveCamera(68, innerWidth/innerHeight, 0.1, 200);
+const CAM_BASE = new THREE.Vector3(0, 2.6, 10.5);
+const CAM_LOOK_BASE = new THREE.Vector3(0, 0.9, -6);
+camera.position.copy(CAM_BASE);
+camera.lookAt(CAM_LOOK_BASE);
+// The camera trails the ship instead of staring down a fixed axis, so the
+// corridor stays in view and you can always see where you are.
+const camLook = CAM_LOOK_BASE.clone();
+const camPos  = CAM_BASE.clone();
+const CAM_FOLLOW = 0.82;   // how much of the ship's offset the camera takes
+const CAM_LAG    = 3.2;    // camera body easing: lower = floatier
+const CAM_SIDE   = 1.7;    // camera sits off-axis, so the rings read as ellipses
+                           // instead of a flat bullseye — this is what makes it 3D
+
+scene.add(new THREE.AmbientLight(0x335555, 1.2));
+const key = new THREE.DirectionalLight(0x9ff0e2, 1.1); key.position.set(3, 8, 6); scene.add(key);
+const rim = new THREE.PointLight(0x7fe3d4, 30, 40); rim.position.set(0, 2, 4); scene.add(rim);
+
+// corridor: a tunnel of glowing lines that keeps flowing toward the camera
+const CORRIDOR_R = 11, CORRIDOR_LEN = 120;
+const gridMat = new THREE.LineBasicMaterial({ color:0x1d6b64, transparent:true, opacity:0.55 });
+const gridGroup = new THREE.Group(); scene.add(gridGroup);
+const RINGS = 26, RING_GAP = CORRIDOR_LEN / RINGS;
+for (let i = 0; i < RINGS; i++) {
+  const pts = [];
+  const seg = 48;
+  for (let s = 0; s <= seg; s++) {
+    const a = (s/seg) * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.cos(a)*CORRIDOR_R, Math.sin(a)*CORRIDOR_R, 0));
+  }
+  const ring = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), gridMat);
+  ring.position.z = -i * RING_GAP;
+  ring.userData.baseZ = ring.position.z;
+  gridGroup.add(ring);
+}
+// longitudinal rails
+const railMat = new THREE.LineBasicMaterial({ color:0x144b46, transparent:true, opacity:0.5 });
+for (let s = 0; s < 16; s++) {
+  const a = (s/16) * Math.PI * 2;
+  const g = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(Math.cos(a)*CORRIDOR_R, Math.sin(a)*CORRIDOR_R, 4),
+    new THREE.Vector3(Math.cos(a)*CORRIDOR_R, Math.sin(a)*CORRIDOR_R, -CORRIDOR_LEN)
+  ]);
+  scene.add(new THREE.Line(g, railMat));
+}
+
+// ---------- ship ----------
+const ship = new THREE.Group();
+const hullGeo = new THREE.ConeGeometry(0.40, 1.40, 4);
+hullGeo.rotateX(-Math.PI/2);
+const hull = new THREE.Mesh(hullGeo, new THREE.MeshStandardMaterial({
+  color:0x7fe3d4, emissive:0x2f8f84, emissiveIntensity:1.1, roughness:0.25, metalness:0.6, flatShading:true
+}));
+ship.add(hull);
+const halo = new THREE.Mesh(
+  new THREE.SphereGeometry(0.95, 16, 12),
+  new THREE.MeshBasicMaterial({ color:0x7fe3d4, transparent:true, opacity:0.13 })
+);
+ship.add(halo);
+const engine = new THREE.PointLight(0x7fe3d4, 12, 12); engine.position.set(0,0,0.8); ship.add(engine);
+ship.position.set(0, 0, 3);
+scene.add(ship);
+
+// ---------- pools ----------
+const orbGeo = new THREE.IcosahedronGeometry(0.40, 1);
+const orbMat = new THREE.MeshStandardMaterial({ color:0xe8c07d, emissive:0xe8c07d, emissiveIntensity:1.5, roughness:0.3, metalness:0.2 });
+const shardGeo = new THREE.OctahedronGeometry(0.55, 0);
+const shardMat = new THREE.MeshStandardMaterial({ color:0xe05a5a, emissive:0xe05a5a, emissiveIntensity:1.2, roughness:0.4, flatShading:true });
+
+const orbs = [], shards = [];
+function spawnOrb(z) {
+  const m = new THREE.Mesh(orbGeo, orbMat);
+  // off-axis only: an orb that spawns near the middle would drift straight
+  // into a still ship and score itself. You have to steer to earn it.
+  const a = Math.random() * Math.PI * 2;
+  const r = 3.2 + Math.random() * (CORRIDOR_R - 5.7);
+  m.position.set(Math.cos(a)*r, Math.sin(a)*r, z);
+  m.userData = { ph: Math.random()*6, r:0.40 };
+  scene.add(m); orbs.push(m);
+}
+function spawnShard(z) {
+  const m = new THREE.Mesh(shardGeo, shardMat);
+  let x, y, tries = 0;
+  do {
+    const a = Math.random() * Math.PI * 2, r = Math.random() * (CORRIDOR_R - 2);
+    x = Math.cos(a)*r; y = Math.sin(a)*r; tries++;
+  } while (Math.hypot(x - ship.position.x, y - ship.position.y) < 3.6 && tries < 24);
+  m.position.set(x, y, z);
+  m.userData = { spin: (Math.random()-0.5)*3, r:0.55 };
+  scene.add(m); shards.push(m);
+}
+
+// ---------- state ----------
+let started = false, dead = false, score = 0, energy = 1, grace = 2.2, slow = false, t = 0;
+let speed = 16;          // world units per second flowing at the camera
+let accO = 0, accS = 0;
+let targetX = 0, targetY = 0;
+let down = false;
+
+function reset() {
+  for (const o of orbs) scene.remove(o); orbs.length = 0;
+  for (const s of shards) scene.remove(s); shards.length = 0;
+  score = 0; dead = false; energy = 1; grace = 2.2; t = 0; speed = 16; accO = 0; accS = 0;
+  targetX = 0; targetY = 0;
+  ship.position.set(0, 0, 3);
+  scoreEl.textContent = '0';
+  meterEl.style.width = '100%'; meterEl.classList.remove('low');
+}
+
+// ---------- input ----------
+const keys = {};
+addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; if (!started && e.key === ' ') go(); });
+addEventListener('keyup',   e => { keys[e.key.toLowerCase()] = false; });
+// Relative drag: the ship follows the movement of your finger, not the
+// absolute spot, so it can reach the whole corridor and a tap never teleports it.
+const canvas = renderer.domElement;
+let lastPX = 0, lastPY = 0;
+canvas.addEventListener('pointerdown', e => {
+  down = true; lastPX = e.clientX; lastPY = e.clientY;
+  canvas.setPointerCapture && canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', e => {
+  if (!down) return;
+  const dx = e.clientX - lastPX, dy = e.clientY - lastPY;
+  lastPX = e.clientX; lastPY = e.clientY;
+  // scale so a full screen-width drag crosses the corridor
+  const scale = (CORRIDOR_R * 2) / Math.min(innerWidth, innerHeight);
+  targetX += dx * scale;
+  targetY -= dy * scale;
+});
+addEventListener('pointerup',     () => { down = false; });
+addEventListener('pointercancel', () => { down = false; });
+
+over.addEventListener('pointerdown', go);
+function go() {
+  if (started) return;
+  started = true; reset();
+  over.classList.add('hide');
+  meterBox.style.opacity = 1;
+}
+
+// ---------- loop ----------
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05); last = now;
+  if (started && !dead) update(dt);
+  else animateIdle(dt);
+  followCamera(dt);
+  renderer.render(scene, camera);
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+function animateIdle(dt) {
+  t += dt;
+  ship.rotation.z = Math.sin(t * 1.4) * 0.12;
+  if (!started) ship.position.y = Math.sin(t * 1.1) * 0.15;
+  halo.scale.setScalar(1 + Math.sin(t*2)*0.08);
+  flowWorld(dt, 6);
+}
+
+// Smoothly drift the camera toward the ship. Runs every frame, including idle,
+// so the view never snaps when play starts or a run ends.
+function followCamera(dt) {
+  const fx = ship.position.x * CAM_FOLLOW;
+  const fy = ship.position.y * CAM_FOLLOW;
+  const e = Math.min(1, dt * CAM_LAG);
+  // the aim is exact: any easing here lags while you are dragging, and the ship
+  // slides off-centre. All the parallax comes from the camera body trailing.
+  camPos.x += ((fx + CAM_SIDE) - camPos.x) * e;
+  camPos.y += ((fy + CAM_BASE.y) - camPos.y) * e;
+  camPos.z = CAM_BASE.z;
+  camera.position.copy(camPos);
+  // Aim exactly at the ship, at its own height and depth. Scaling the aim by
+  // CAM_FOLLOW (or adding CAM_LOOK_BASE.y) is what kept pushing it off-centre.
+  camLook.x = ship.position.x;
+  camLook.y = ship.position.y;
+  camLook.z = ship.position.z;
+  camera.lookAt(camLook);
+}
+
+function flowWorld(dt, sp) {
+  gridGroup.children.forEach(ring => {
+    ring.position.z += sp * dt;
+    if (ring.position.z > 12) ring.position.z -= CORRIDOR_LEN;
+  });
+}
+
+function update(dt) {
+  t += dt;
+
+  // hold = slow time, costs charge
+  slow = down && energy > 0.02;
+  energy += slow ? -dt * 0.42 : dt * 0.20;
+  energy = Math.max(0, Math.min(1, energy));
+  meterEl.style.width = (energy * 100) + '%';
+  meterEl.classList.toggle('low', energy < 0.25);
+
+  const k = slow ? 0.42 : 1;
+  const sp = speed * k;
+
+  // keyboard nudges
+  const ks = 9 * dt;
+  if (keys.arrowleft  || keys.a) targetX -= ks;
+  if (keys.arrowright || keys.d) targetX += ks;
+  if (keys.arrowup    || keys.w) targetY += ks;
+  if (keys.arrowdown  || keys.s) targetY -= ks;
+
+  const lim = CORRIDOR_R - 1.2;
+  targetX = Math.max(-lim, Math.min(lim, targetX));
+  targetY = Math.max(-lim, Math.min(lim, targetY));
+
+  // ease toward target
+  const prevX = ship.position.x;
+  ship.position.x += (targetX - ship.position.x) * Math.min(1, dt * 9);
+  ship.position.y += (targetY - ship.position.y) * Math.min(1, dt * 9);
+  // bank into the turn
+  const vx = (ship.position.x - prevX) / Math.max(dt, 0.0001);
+  ship.rotation.z += ((-vx * 0.035) - ship.rotation.z) * Math.min(1, dt * 6);
+  ship.rotation.y += ((vx * 0.012) - ship.rotation.y) * Math.min(1, dt * 6);
+  halo.scale.setScalar(1 + Math.sin(t * 3) * 0.07);
+  engine.intensity = slow ? 22 : 12;
+
+  flowWorld(dt, sp);
+
+  // spawn
+  grace -= dt;
+  const rate = 1 + score * 0.012;
+  accO += dt * k * (1.05 * rate);
+  accS += dt * k * (0.85 * rate);
+  if (accO > 1) { accO = 0; spawnOrb(-CORRIDOR_LEN + 10); }
+  if (accS > 1 && grace <= 0) { accS = 0; spawnShard(-CORRIDOR_LEN + 10); }
+
+  // move + collide
+  for (let i = orbs.length - 1; i >= 0; i--) {
+    const o = orbs[i];
+    o.position.z += sp * dt;
+    o.userData.ph += dt * 3;
+    o.rotation.y += dt * 1.6; o.rotation.x += dt * 0.9;
+    o.scale.setScalar(1 + Math.sin(o.userData.ph) * 0.12);
+    if (o.position.distanceTo(ship.position) < o.userData.r + 0.55) {
+      scene.remove(o); orbs.splice(i, 1);
+      score++; scoreEl.textContent = score;
+      if (score > best) { best = score; localStorage.setItem('drift3d_best', best); bestEl.textContent = 'BEST ' + best; }
+      speed = 16 + Math.min(score * 0.35, 14);
+    } else if (o.position.z > 12) { scene.remove(o); orbs.splice(i, 1); }
+  }
+  for (let i = shards.length - 1; i >= 0; i--) {
+    const s = shards[i];
+    s.position.z += sp * dt;
+    s.rotation.z += s.userData.spin * dt;
+    s.rotation.x += s.userData.spin * 0.6 * dt;
+    if (s.position.distanceTo(ship.position) < s.userData.r + 0.45) { die(); return; }
+    if (s.position.z > 12) { scene.remove(s); shards.splice(i, 1); }
+  }
+}
+
+function die() {
+  dead = true; slow = false;
+  meterBox.style.opacity = 0;
+  over.innerHTML = '<h1>' + score + '</h1><p>best <b>' + best + '</b></p><div id="tap">TAP TO GO AGAIN</div>';
+  over.classList.remove('hide');
+  over.addEventListener('pointerdown', restart, { once: true });
+}
+function restart() {
+  over.classList.add('hide');
+  reset();
+  meterBox.style.opacity = 1;
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
