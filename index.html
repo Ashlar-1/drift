@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0b1a1d">
+<title>Drift</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0b1a1d;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:none}
+  canvas{display:block;width:100%;height:100%}
+  #hud{position:fixed;top:0;left:0;right:0;padding:14px 16px;display:flex;
+    justify-content:space-between;color:#8fd9cf;font-size:14px;letter-spacing:.14em;pointer-events:none}
+  #meter{position:fixed;left:16px;right:16px;bottom:18px;height:3px;
+    background:rgba(127,227,212,.13);border-radius:2px;pointer-events:none}
+  #meterfill{display:block;height:100%;width:100%;border-radius:2px;
+    background:#7fe3d4;transition:background .2s}
+  #meterfill.low{background:#e05a5a}
+  #over{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:10px;color:#d9f5f0;text-align:center;padding:24px;
+    background:rgba(11,26,29,.82);backdrop-filter:blur(3px)}
+  #over.hide{display:none}
+  h1{margin:0;font-size:34px;letter-spacing:.3em;font-weight:600;color:#7fe3d4}
+  p{margin:0;font-size:13px;line-height:1.7;color:#9fc7c1;letter-spacing:.06em}
+  b{color:#e8c07d;font-weight:600}
+  #tap{margin-top:14px;font-size:12px;letter-spacing:.22em;color:#7fe3d4;animation:p 1.6s infinite}
+  @keyframes p{0%,100%{opacity:.35}50%{opacity:1}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><span id="score">0</span><span id="best">BEST 0</span></div>
+<div id="meter" style="opacity:0"><i id="meterfill"></i></div>
+<div id="over">
+  <h1>DRIFT</h1>
+  <p>drag to move · collect <b>gold</b> · dodge <b>red</b><br>hold to slow time — it drains, and refills</p>
+  <div id="tap">TAP TO START</div>
+</div>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d');
+const scoreEl=document.getElementById('score'),bestEl=document.getElementById('best');
+const over=document.getElementById('over');
+const meterEl=document.getElementById('meterfill');
+let W,H,DPR;
+function resize(){DPR=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;
+  c.width=W*DPR;c.height=H*DPR;x.setTransform(DPR,0,0,DPR,0,0);}
+addEventListener('resize',resize);resize();
+
+const R=Math.min(W,H)*0.026;            // ship radius
+let ship,orbs,shards,score,best,t,dead,started,slow,energy;
+best=+(localStorage.getItem('drift_best')||0);bestEl.textContent='BEST '+best;
+
+function reset(){
+  ship={x:W/2,y:H*0.72,tx:W/2,ty:H*0.72,r:R};
+  orbs=[];shards=[];score=0;t=0;dead=false;slow=false;grace=2.2;energy=1;
+  scoreEl.textContent='0';
+}
+reset();
+
+// input
+let down=false;
+function pt(e){const p=e.touches?e.touches[0]:e;return{x:p.clientX,y:p.clientY};}
+c.addEventListener('pointerdown',e=>{down=true;const p=pt(e);ship.tx=p.x;ship.ty=p.y;});
+c.addEventListener('pointermove',e=>{if(!down)return;const p=pt(e);ship.tx=p.x;ship.ty=p.y;});
+addEventListener('pointerup',()=>down=false);
+addEventListener('pointercancel',()=>down=false);
+const keys={};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(!started&&e.key===' ')go();});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
+over.addEventListener('pointerdown',go);
+function go(){if(started)return;started=true;reset();over.classList.add('hide');document.getElementById('meter').style.opacity=1;}
+
+function spawnOrb(){const m=60;orbs.push({x:m+Math.random()*(W-2*m),y:-20,
+  r:R*0.55,v:70+Math.random()*40,ph:Math.random()*6});}
+function spawnShard(){const m=30,keep=R*3.6;
+  let sx=0;
+  for(let i=0;i<24;i++){
+    sx=m+Math.random()*(W-2*m);
+    if(Math.abs(sx-ship.x)>keep)break;      // never drop straight onto the ship
+  }
+  const base=score<6?120:150;               // gentler opening
+  shards.push({x:sx,y:-30,
+  r:R*(0.7+Math.random()*0.6),v:base+Math.random()*120+score*1.6,
+  a:Math.random()*6,sp:(Math.random()-.5)*3});}
+
+let last=performance.now(),accO=0,accS=0;
+function loop(now){
+  const dt=Math.min((now-last)/1000,0.05);last=now;
+  if(started&&!dead)update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+function update(dt){
+  t+=dt;
+  // hold = slow time, but it costs: the charge drains while held and
+  // refills when released, so it is a decision instead of a free ride.
+  slow=down&&energy>0.02;
+  energy+=slow?-dt*0.42:dt*0.20;
+  energy=Math.max(0,Math.min(1,energy));
+  meterEl.style.width=(energy*100)+'%';
+  meterEl.classList.toggle('low',energy<0.25);
+  const k=slow?0.45:1;
+  // keyboard
+  const sp=560*dt;
+  if(keys.arrowleft||keys.a)ship.tx-=sp;
+  if(keys.arrowright||keys.d)ship.tx+=sp;
+  if(keys.arrowup||keys.w)ship.ty-=sp;
+  if(keys.arrowdown||keys.s)ship.ty+=sp;
+  // ease toward target
+  ship.x+=(ship.tx-ship.x)*Math.min(1,dt*14);
+  ship.y+=(ship.ty-ship.y)*Math.min(1,dt*14);
+  ship.x=Math.max(ship.r,Math.min(W-ship.r,ship.x));
+  ship.y=Math.max(ship.r,Math.min(H-ship.r,ship.y));
+
+  if(grace>0)grace-=dt;
+  accO+=dt*(1.05+score*0.012);accS+=dt*(0.85+score*0.02);
+  if(accO>1){accO=0;spawnOrb();}
+  if(accS>1&&grace<=0){accS=0;spawnShard();}
+
+  for(let i=orbs.length-1;i>=0;i--){const o=orbs[i];
+    o.y+=o.v*dt*k;o.ph+=dt*3;
+    if(Math.hypot(o.x-ship.x,o.y-ship.y)<o.r+ship.r){
+      orbs.splice(i,1);score++;scoreEl.textContent=score;
+      if(score>best){best=score;localStorage.setItem('drift_best',best);bestEl.textContent='BEST '+best;}
+    } else if(o.y>H+40)orbs.splice(i,1);
+  }
+  for(let i=shards.length-1;i>=0;i--){const s=shards[i];
+    s.y+=s.v*dt*k;s.a+=s.sp*dt;
+    if(Math.hypot(s.x-ship.x,s.y-ship.y)<s.r+ship.r*0.8){die();return;}
+    if(s.y>H+60)shards.splice(i,1);
+  }
+}
+
+function die(){
+  dead=true;slow=false;
+  document.getElementById('meter').style.opacity=0;
+  const s=score;
+  over.innerHTML='<h1>'+s+'</h1><p>best <b>'+best+'</b></p><div id="tap">TAP TO GO AGAIN</div>';
+  over.classList.remove('hide');
+  over.addEventListener('pointerdown',restart,{once:true});
+}
+function restart(){over.classList.add('hide');reset();document.getElementById('meter').style.opacity=1;}
+
+function draw(){
+  // trail background
+  x.fillStyle='rgba(11,26,29,0.32)';x.fillRect(0,0,W,H);
+  // grid glow
+  x.strokeStyle='rgba(127,227,212,0.05)';x.lineWidth=1;
+  const g=64,off=(t*18)%g;
+  for(let i=-g;i<W+g;i+=g){x.beginPath();x.moveTo(i+off,0);x.lineTo(i+off,H);x.stroke();}
+  for(let j=-g;j<H+g;j+=g){x.beginPath();x.moveTo(0,j+off);x.lineTo(W,j+off);x.stroke();}
+
+  for(const o of orbs){
+    const pr=o.r*(1+Math.sin(o.ph)*0.12);
+    const gr=x.createRadialGradient(o.x,o.y,0,o.x,o.y,pr*3);
+    gr.addColorStop(0,'rgba(232,192,125,0.55)');gr.addColorStop(1,'rgba(232,192,125,0)');
+    x.fillStyle=gr;x.beginPath();x.arc(o.x,o.y,pr*3,0,7);x.fill();
+    x.fillStyle='#e8c07d';x.beginPath();x.arc(o.x,o.y,pr,0,7);x.fill();
+  }
+  for(const s of shards){
+    x.save();x.translate(s.x,s.y);x.rotate(s.a);
+    x.fillStyle='#e05a5a';x.shadowColor='#e05a5a';x.shadowBlur=16;
+    x.beginPath();x.moveTo(0,-s.r);x.lineTo(s.r*0.8,s.r*0.7);x.lineTo(-s.r*0.8,s.r*0.7);x.closePath();x.fill();
+    x.restore();
+  }
+  if(started&&!dead){
+    const gr=x.createRadialGradient(ship.x,ship.y,0,ship.x,ship.y,ship.r*3.4);
+    gr.addColorStop(0,'rgba(127,227,212,0.45)');gr.addColorStop(1,'rgba(127,227,212,0)');
+    x.fillStyle=gr;x.beginPath();x.arc(ship.x,ship.y,ship.r*3.4,0,7);x.fill();
+    x.fillStyle=slow?'#d9f5f0':'#7fe3d4';x.shadowColor='#7fe3d4';x.shadowBlur=18;
+    x.beginPath();x.arc(ship.x,ship.y,ship.r,0,7);x.fill();x.shadowBlur=0;
+  }
+}
+</script>
+</body>
+</html>
