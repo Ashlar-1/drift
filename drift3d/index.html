@@ -18,6 +18,7 @@
   #meterfill{display:block;height:100%;width:100%;border-radius:2px;
     background:#7fe3d4;box-shadow:0 0 10px rgba(127,227,212,.7);transition:background .2s}
   #meterfill.low{background:#e05a5a;box-shadow:0 0 10px rgba(224,90,90,.7)}
+  #meterfill.boost{background:#e8c07d;box-shadow:0 0 14px rgba(232,192,125,.9)}
   #over{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
     justify-content:center;gap:10px;color:#d9f5f0;text-align:center;padding:24px;
     background:radial-gradient(ellipse at center,rgba(5,11,14,.55),rgba(5,11,14,.92));
@@ -36,7 +37,7 @@
 <div id="meter" style="opacity:0"><i id="meterfill"></i></div>
 <div id="over">
   <h1>DRIFT 3D</h1>
-  <p>drag to steer · collect <b>gold</b> · dodge <b>red</b><br>hold to slow time — it drains, and refills</p>
+  <p>drag to steer · collect <b>gold</b> · dodge <b>red</b><br>hold to slow time — it drains, and refills<br>empty the tank while still holding and it <b>bursts</b></p>
   <div id="tap">TAP TO START</div>
 </div>
 
@@ -159,7 +160,7 @@ function spawnShard(z) {
 }
 
 // ---------- state ----------
-let started = false, dead = false, score = 0, energy = 1, grace = 2.2, slow = false, t = 0;
+let started = false, dead = false, score = 0, energy = 1, grace = 2.2, slow = false, boost = false, t = 0;
 let speed = 16;          // world units per second flowing at the camera
 let accO = 0, accS = 0;
 let targetX = 0, targetY = 0;
@@ -168,9 +169,10 @@ let down = false;
 function reset() {
   for (const o of orbs) scene.remove(o); orbs.length = 0;
   for (const s of shards) scene.remove(s); shards.length = 0;
-  score = 0; dead = false; energy = 1; grace = 2.2; t = 0; speed = 16; accO = 0; accS = 0;
+  score = 0; dead = false; energy = 1; grace = 2.2; t = 0; speed = 16; accO = 0; accS = 0; boost = false;
   targetX = 0; targetY = 0;
   ship.position.set(0, 0, 3);
+  ship.scale.z = 1; halo.material.opacity = 0.13;
   scoreEl.textContent = '0';
   meterEl.style.width = '100%'; meterEl.classList.remove('low');
 }
@@ -258,14 +260,20 @@ function flowWorld(dt, sp) {
 function update(dt) {
   t += dt;
 
-  // hold = slow time, costs charge
-  slow = down && energy > 0.02;
-  energy += slow ? -dt * 0.42 : dt * 0.20;
+  // hold = slow time, costs charge. Run the tank dry while still holding and it
+  // flips into a burst: the ship outruns everything until you let go. The latch
+  // matters — without it the refill would make it stutter back to slow every frame.
+  slow = down && energy > 0.02 && !boost;
+  if (down && energy <= 0.02) boost = true;
+  if (!down) boost = false;
+  // no refill while boosting, so the burst can't be chained by tapping
+  energy += slow ? -dt * 0.42 : (boost ? 0 : dt * 0.20);
   energy = Math.max(0, Math.min(1, energy));
   meterEl.style.width = (energy * 100) + '%';
   meterEl.classList.toggle('low', energy < 0.25);
+  meterEl.classList.toggle('boost', boost);
 
-  const k = slow ? 0.42 : 1;
+  const k = boost ? 2.1 : slow ? 0.42 : 1;
   const sp = speed * k;
 
   // keyboard nudges
@@ -288,15 +296,18 @@ function update(dt) {
   ship.rotation.z += ((-vx * 0.035) - ship.rotation.z) * Math.min(1, dt * 6);
   ship.rotation.y += ((vx * 0.012) - ship.rotation.y) * Math.min(1, dt * 6);
   halo.scale.setScalar(1 + Math.sin(t * 3) * 0.07);
-  engine.intensity = slow ? 22 : 12;
+  engine.intensity = boost ? 40 : slow ? 22 : 12;
+  halo.material.opacity = boost ? 0.3 : 0.13;
+  ship.scale.z += ((boost ? 1.55 : 1) - ship.scale.z) * Math.min(1, dt * 8);
 
   flowWorld(dt, sp);
 
   // spawn
   grace -= dt;
   const rate = 1 + score * 0.012;
-  accO += dt * k * (1.05 * rate);
-  accS += dt * k * (0.85 * rate);
+  const kSpawn = slow ? 0.42 : 1;
+  accO += dt * kSpawn * (1.05 * rate);
+  accS += dt * kSpawn * (0.85 * rate);
   if (accO > 1) { accO = 0; spawnOrb(-CORRIDOR_LEN + 10); }
   if (accS > 1 && grace <= 0) { accS = 0; spawnShard(-CORRIDOR_LEN + 10); }
 
